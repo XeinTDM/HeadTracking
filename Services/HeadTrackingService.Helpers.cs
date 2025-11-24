@@ -57,25 +57,63 @@ public sealed partial class HeadTrackingService
         return BuildOverlayFace(rect, frameSize);
     }
 
-    private static double EstimateNormalizedForeheadY(IReadOnlyList<WindowsPoint> normalizedLandmarks)
+    private double EstimateNormalizedForeheadY(IReadOnlyList<WindowsPoint> normalizedLandmarks)
     {
         if (normalizedLandmarks.Count == 0)
         {
             return 0.5;
         }
 
-        var sorted = normalizedLandmarks.Select(p => p.Y).OrderBy(y => y).ToArray();
-        var sampleCount = Math.Max(1, sorted.Length / 3);
-        var sum = 0d;
-        for (var i = 0; i < sampleCount; i++)
+        var sampleCount = Math.Max(1, normalizedLandmarks.Count / 3);
+        var buffer = _foreheadYBuffer;
+        buffer.Clear();
+        if (buffer.Capacity < sampleCount)
         {
-            sum += sorted[i];
+            buffer.Capacity = sampleCount;
         }
 
-        return Math.Clamp(sum / sampleCount, 0d, 1d);
+        for (var i = 0; i < normalizedLandmarks.Count; i++)
+        {
+            var y = Math.Clamp(normalizedLandmarks[i].Y, 0d, 1d);
+            if (buffer.Count < sampleCount)
+            {
+                buffer.Add(y);
+                continue;
+            }
+
+            var maxIndex = 0;
+            var maxValue = buffer[0];
+            for (var j = 1; j < buffer.Count; j++)
+            {
+                var value = buffer[j];
+                if (value > maxValue)
+                {
+                    maxValue = value;
+                    maxIndex = j;
+                }
+            }
+
+            if (y < maxValue)
+            {
+                buffer[maxIndex] = y;
+            }
+        }
+
+        if (buffer.Count == 0)
+        {
+            return 0.5;
+        }
+
+        var sum = 0d;
+        for (var i = 0; i < buffer.Count; i++)
+        {
+            sum += buffer[i];
+        }
+
+        return Math.Clamp(sum / buffer.Count, 0d, 1d);
     }
 
-    private static (double RelativeX, double RelativeY) ComputeRelativePosition(Rect detectionFace, Size frameSize, IReadOnlyList<WindowsPoint> normalizedLandmarks)
+    private (double RelativeX, double RelativeY) ComputeRelativePosition(Rect detectionFace, Size frameSize, IReadOnlyList<WindowsPoint> normalizedLandmarks)
     {
         if (normalizedLandmarks.Count == 0)
         {
@@ -199,38 +237,63 @@ public sealed partial class HeadTrackingService
 
     private List<WindowsPoint> NormalizeLandmarks(IReadOnlyList<WindowsPoint> coordinates)
     {
-        var filtered = coordinates
-            .Where(p =>
-                !double.IsNaN(p.X) &&
-                !double.IsNaN(p.Y) &&
-                !double.IsInfinity(p.X) &&
-                !double.IsInfinity(p.Y))
-            .ToList();
-
-        if (filtered.Count == 0)
+        var buffer = _landmarkFilterBuffer;
+        buffer.Clear();
+        if (buffer.Capacity < coordinates.Count)
         {
-            return [];
+            buffer.Capacity = coordinates.Count;
         }
 
-        var maxAbs = filtered.Max(p => Math.Max(Math.Abs(p.X), Math.Abs(p.Y)));
-        var minVal = filtered.Min(p => Math.Min(p.X, p.Y));
+        var minVal = double.PositiveInfinity;
+        var maxAbs = 0d;
 
-        if (maxAbs <= 1.5)
+        foreach (var point in coordinates)
         {
-            var needsShift = minVal < 0;
-            return [.. filtered
-                .Select(p => needsShift
-                    ? new WindowsPoint((p.X + 1d) * 0.5, (p.Y + 1d) * 0.5)
-                    : new WindowsPoint(p.X, p.Y))
-                .Select(ClampUnitPoint)];
+            if (double.IsNaN(point.X) ||
+                double.IsNaN(point.Y) ||
+                double.IsInfinity(point.X) ||
+                double.IsInfinity(point.Y))
+            {
+                continue;
+            }
+
+            buffer.Add(point);
+            var candidateMin = Math.Min(point.X, point.Y);
+            minVal = Math.Min(minVal, candidateMin);
+            maxAbs = Math.Max(maxAbs, Math.Max(Math.Abs(point.X), Math.Abs(point.Y)));
         }
 
+        if (buffer.Count == 0)
+        {
+            return buffer;
+        }
+
+        var needsShift = minVal < 0d;
+        var useInputDims = maxAbs > 1.5;
         var safeWidth = Math.Max(1, _inputWidth);
         var safeHeight = Math.Max(1, _inputHeight);
 
-        return [.. filtered
-            .Select(p => new WindowsPoint(p.X / safeWidth, p.Y / safeHeight))
-            .Select(ClampUnitPoint)];
+        for (var i = 0; i < buffer.Count; i++)
+        {
+            var point = buffer[i];
+            var x = point.X;
+            var y = point.Y;
+
+            if (useInputDims)
+            {
+                x /= safeWidth;
+                y /= safeHeight;
+            }
+            else if (needsShift)
+            {
+                x = (x + 1d) * 0.5;
+                y = (y + 1d) * 0.5;
+            }
+
+            buffer[i] = ClampUnitPoint(new WindowsPoint(x, y));
+        }
+
+        return buffer;
     }
 
     private static double RobustAverage(IEnumerable<double> values)

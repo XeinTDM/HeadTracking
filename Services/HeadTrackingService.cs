@@ -2,6 +2,7 @@ using HeadTracking.Models;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 using OpenCvSharp;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using WindowsPoint = System.Windows.Point;
@@ -49,6 +50,8 @@ public sealed partial class HeadTrackingService : IDisposable
     private Rect? _lastTemplateMatch;
     private int _templateMatchStreak;
     private int _missedDetections;
+    private readonly List<WindowsPoint> _landmarkFilterBuffer = [];
+    private readonly List<double> _foreheadYBuffer = [];
     private bool _disposed;
 
     public HeadTrackingService(string landmarkModelPath, string faceDetectionModelPath)
